@@ -1403,6 +1403,10 @@
     <string name="CloseTranslation">Close Translation</string>
     <string name="TranslationFailedAlert1">Translation failed. Try again later.</string>
     <string name="TranslationFailedAlert2">Translation failed.</string>
+    <string name="TranslateOriginal">Original</string>
+    <string name="TranslateListen">Listen</string>
+    <string name="TranslateListenStop">Stop</string>
+    <string name="TranslateListenFailed">Could not play audio.</string>
     <string name="DeleteAllFrom">Delete all from %1$s</string>
     <string name="DeleteAllFromUsers">Delete all from users</string>
     <string name="DeleteAllMessagesFrom">Delete all messages from %1$s</string>

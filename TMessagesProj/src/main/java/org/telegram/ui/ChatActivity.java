@@ -32190,6 +32190,19 @@ public class ChatActivity extends BaseFragment implements
                                     updateTopPanel(true);
                                 }
                             });
+                        } else if (!TextUtils.isEmpty(finalMessageText)) {
+                            // Always offer translation of a single text message to English (Google Translate, with Telegram fallback).
+                            waitForLangDetection.set(false);
+                            final String fromLangHint = selectedObject != null && selectedObject.messageOwner != null ? selectedObject.messageOwner.originalLanguage : null;
+                            cell.setVisibility(View.VISIBLE);
+                            cell.setOnClickListener(e -> {
+                                if (selectedObject == null || i >= options.size() || getParentActivity() == null) {
+                                    return;
+                                }
+                                MessageTranslateSheet sheet = MessageTranslateSheet.show(this, currentAccount, finalMessageText, fromLangHint, noforwardsOrPaidMedia, () -> dimBehindView(false));
+                                sheet.setDimBehind(false);
+                                closeMenu(false);
+                            });
                         } else if (selectedObject != null && selectedObject.messageOwner != null && selectedObject.messageOwner.originalLanguage != null) {
                             waitForLangDetection.set(false);
                             String fromLang = selectedObject.messageOwner.originalLanguage;
