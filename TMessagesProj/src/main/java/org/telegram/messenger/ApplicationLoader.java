@@ -30,6 +30,7 @@ import android.os.SystemClock;
 import android.telephony.TelephonyManager;
 import android.view.ViewGroup;
 
+import androidx.core.content.ContextCompat;
 import androidx.annotation.NonNull;
 
 import com.google.android.gms.common.ConnectionResult;
@@ -369,9 +370,11 @@ public class ApplicationLoader extends Application {
         boolean enabled = KeepAliveSettings.isKeepAliveServiceEnabled(preferences);
         if (enabled) {
             try {
-                applicationContext.startService(new Intent(applicationContext, NotificationsService.class));
-            } catch (Throwable ignore) {
-
+                // Foreground on Android 8+, otherwise the system stops it soon after the app leaves the screen.
+                ContextCompat.startForegroundService(applicationContext, new Intent(applicationContext, NotificationsService.class));
+            } catch (Throwable e) {
+                // Android 12+ throws ForegroundServiceStartNotAllowedException when called from the background.
+                FileLog.e(e);
             }
         } else {
             applicationContext.stopService(new Intent(applicationContext, NotificationsService.class));

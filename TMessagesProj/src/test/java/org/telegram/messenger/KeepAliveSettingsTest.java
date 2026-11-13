@@ -49,6 +49,15 @@ public class KeepAliveSettingsTest {
         assertFalse(KeepAliveSettings.isBackgroundConnectionEnabled(prefs));
     }
 
+    @Test
+    public void restartsAfterPhoneRestartAndAppUpdateOnly() {
+        assertTrue(KeepAliveSettings.isRestartAction("android.intent.action.BOOT_COMPLETED"));
+        assertTrue(KeepAliveSettings.isRestartAction("android.intent.action.MY_PACKAGE_REPLACED"));
+        assertFalse(KeepAliveSettings.isRestartAction("org.telegram.start"));
+        assertFalse(KeepAliveSettings.isRestartAction("android.intent.action.PACKAGE_REPLACED"));
+        assertFalse(KeepAliveSettings.isRestartAction(null));
+    }
+
     private static final class FakePreferences implements SharedPreferences {
         final Map<String, Object> values = new HashMap<>();
 
