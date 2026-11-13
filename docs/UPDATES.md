@@ -1,95 +1,70 @@
 # Phone updates through GitHub Releases and Obtainium
 
-Pushing a tag such as `v13.1.1-f1` runs `.github/workflows/release.yml`. It builds the
-`afatFork` variant, signs it with the fork release key, checks it, and attaches
-`telegram-translate-13.1.1-f1.apk` to a GitHub Release. Obtainium on the phone sees the
-release and offers the update.
+Releases are built, signed and checked on the Mac with `scripts/release-local.sh`, which then
+pushes the tag and attaches `telegram-translate-13.1.1-f1.apk` to a GitHub Release. Obtainium
+on the phone sees the release and offers the update. Publishing a release uses no GitHub
+Actions minutes.
+
+The CI workflow `.github/workflows/release.yml` is disabled (`gh workflow disable`) because
+the account has no Actions quota. The script refuses to push a tag while a release workflow
+is active.
 
 The `fork` build type gives package `org.telegram.messenger.beta` (installs beside the Play
 Store app, label "Telegram Beta"), uses the release library code, is not debuggable, and
-skips R8 so fork code is not stripped and the build fits a standard GitHub runner.
+skips R8 so fork code is not stripped.
 
 ## One-time setup (on the Mac)
 
-### 1. Create the release key
+Files in `~/.config/telegram-translate/` (directory mode 700, files mode 600, never commit
+them):
+
+| File | Keys | Purpose |
+| --- | --- | --- |
+| `release.jks` | | PKCS12 release key, alias `telegram-translate`, RSA 4096 |
+| `keystore.properties` | `storeFile`, `storePassword`, `keyAlias`, `keyPassword` | signing |
+| `api.properties` (optional) | `apiId`, `apiHash` | api_id/api_hash from my.telegram.org |
+
+Without `api.properties` the build uses the values in a local, uncommitted edit of
+`BuildVars.java`; the script stops if that file still has the upstream `APP_ID = 4`.
+
+The key was created with:
 
 ```sh
-mkdir -p ~/.config/telegram-translate
-chmod 700 ~/.config/telegram-translate
 keytool -genkeypair -keystore ~/.config/telegram-translate/release.jks \
   -storetype PKCS12 -alias telegram-translate \
   -keyalg RSA -keysize 4096 -validity 36500 -dname "CN=telegram-translate"
-chmod 600 ~/.config/telegram-translate/release.jks
 ```
 
-`keytool` asks for a password (input is hidden). PKCS12 uses the same password for the store
-and the key. Save the password in your password manager.
+PKCS12 uses the same password for the store and the key. Back up `release.jks` and
+`keystore.properties` offline (for example an encrypted USB stick). Every update must be
+signed with this key. If it is lost, Android refuses updates: you must uninstall, install a
+build with a new key and log in again.
 
-Back up `release.jks` and its password offline (for example an encrypted USB stick). Every
-update must be signed with this key. If it is lost, Android refuses updates: you must
-uninstall, install a build with a new key and log in again.
-
-### 2. Add the GitHub secrets and variables
-
-Secret values are read from a file or typed at a hidden prompt, so they are never echoed or
-kept in shell history.
-
-```sh
-R=WalkingDucks/telegram-translate
-base64 -i ~/.config/telegram-translate/release.jks | gh secret set TT_KEYSTORE_BASE64 -R "$R"
-gh secret set TT_KEYSTORE_PASSWORD -R "$R"   # paste the keystore password
-gh secret set TT_KEY_PASSWORD -R "$R"        # paste the same password again
-gh secret set TT_API_ID -R "$R"              # api_id from my.telegram.org
-gh secret set TT_API_HASH -R "$R"            # api_hash from my.telegram.org
-gh secret list -R "$R"                       # shows the five names, never the values
-```
-
-The key alias and the certificate fingerprint are not secret, so they are repository
-variables. The fingerprint lets the workflow check that every APK is signed with this key.
-`keytool` asks for the keystore password at a hidden prompt:
-
-```sh
-gh variable set TT_KEY_ALIAS -R "$R" --body telegram-translate
-keytool -list -v -keystore ~/.config/telegram-translate/release.jks -alias telegram-translate \
-  | sed -n 's/^[[:space:]]*SHA256: //p'      # prints AB:CD:... (public, safe to show)
-gh variable set TT_CERT_SHA256 -R "$R" --body "<the SHA256 value printed above>"
-gh variable list -R "$R"
-```
-
-The workflow stops with a clear error naming any secret or `TT_KEY_ALIAS` that is missing. If
-`TT_CERT_SHA256` is unset it only warns; if set, a different signing certificate fails the
-build.
-
-ABIs: CI builds only `arm64-v8a` by default (much faster, smaller APK), which runs on almost
-all current phones (check with `adb shell getprop ro.product.cpu.abi`). To build all four
-ABIs instead:
-
-```sh
-gh variable set TT_ABI_FILTERS -R "$R" --body armeabi-v7a,arm64-v8a,x86,x86_64
-```
+Certificate SHA-256 (public): run
+`keytool -list -v -keystore ~/.config/telegram-translate/release.jks -alias telegram-translate`
+and read the `SHA256:` line. Each release's notes also list it.
 
 ## Cutting a release
 
-Tag the commit to release and push the tag:
+From a clean checkout of the commit to release (only `BuildVars.java` may have local
+changes):
 
 ```sh
-git tag v13.1.1-f1
-git push private v13.1.1-f1
+scripts/release-local.sh v13.1.1-f1
+TT_DRY_RUN=1 scripts/release-local.sh v13.1.1-f1   # build and check only
 ```
+
+The script checks the tag, builds `:TMessagesProj_App:assembleAfatFork` (log in `$TMPDIR`),
+checks with `apksigner` that the APK is signed with the keystore certificate and with `aapt`
+the package, version code, version name and that it is not debuggable, then creates an
+annotated tag, pushes only that tag to `private` and runs `gh release create` with the APK
+and its SHA-256 in the notes. `TT_ABI_FILTERS` defaults to `arm64-v8a` (check the phone with
+`adb shell getprop ro.product.cpu.abi`). `JAVA_HOME_OVERRIDE` replaces the default JBR 21 path.
 
 Tag format: `v<APP_VERSION_NAME>-f<N>`. `APP_VERSION_NAME` is the upstream version in
-`gradle.properties` (the workflow checks they match). `N` is the fork release number for that
+`gradle.properties` (the script checks they match). `N` is the fork release number for that
 upstream version, 0 to 99: use `f1`, `f2`, ... and start again at `f1` after merging a new
-upstream version.
-
-To rebuild an existing tag (replaces the APK and notes on its release):
-
-```sh
-gh workflow run release.yml -R WalkingDucks/telegram-translate -f tag=v13.1.1-f1
-```
-
-A tag push marks its release as "latest". A manual run never marks a new release as latest,
-so rebuilding an old tag cannot make Obtainium offer an older version.
+upstream version. A new release is marked "latest".
 
 ### Version code
 
@@ -104,7 +79,7 @@ every fork release and with every upstream update. The version name is `13.1.1-f
 
 ## Local builds
 
-`./gradlew :TMessagesProj_App:assembleAfatFork` builds the same variant. These environment
+`./gradlew :TMessagesProj_App:assembleAfatFork` builds the release variant without publishing. These environment
 variables (or Gradle properties, for example in `~/.gradle/gradle.properties`) are read:
 
 | Name | Purpose | When unset |
@@ -112,7 +87,7 @@ variables (or Gradle properties, for example in `~/.gradle/gradle.properties`) a
 | `TT_KEYSTORE_FILE`, `TT_KEYSTORE_PASSWORD`, `TT_KEY_ALIAS`, `TT_KEY_PASSWORD` | release signing | signed with the repo test key (`TMessagesProj/config/release.keystore`); setting only some of them fails the build |
 | `TT_API_ID`, `TT_API_HASH` | api_id and api_hash, override `BuildVars` | values in `BuildVars.java` are used; set both or neither |
 | `TT_FORK_PATCH` | `N` in the version code | 0 |
-| `TT_ABI_FILTERS` | comma-separated ABIs from `armeabi-v7a`, `arm64-v8a`, `x86`, `x86_64` | all four ABIs locally (CI default is `arm64-v8a`) |
+| `TT_ABI_FILTERS` | comma-separated ABIs from `armeabi-v7a`, `arm64-v8a`, `x86`, `x86_64` | all four ABIs (the release script defaults to `arm64-v8a`) |
 
 `assembleAfatDebug` is unchanged.
 
