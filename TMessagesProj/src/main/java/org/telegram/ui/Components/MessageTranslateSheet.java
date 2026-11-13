@@ -9,6 +9,7 @@ import android.graphics.PorterDuffColorFilter;
 import android.media.AudioAttributes;
 import android.media.MediaPlayer;
 import android.net.Uri;
+import android.text.Spanned;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -58,6 +59,7 @@ public class MessageTranslateSheet extends BottomSheet {
 
     private final int currentAccount;
     private final String sourceText;
+    private final String sourceSpeechText;
     private final boolean noforwards;
 
     private String sourceLanguage;
@@ -95,6 +97,7 @@ public class MessageTranslateSheet extends BottomSheet {
         super(context, false, resourcesProvider);
         this.currentAccount = currentAccount;
         this.sourceText = text == null ? "" : text.toString();
+        this.sourceSpeechText = SpeechTextFilter.stripEmojis(withoutCustomEmoji(text));
         this.noforwards = noforwards;
         this.sourceLanguage = TextUtils.isEmpty(fromLanguageHint) || "und".equals(fromLanguageHint) ? null : fromLanguageHint;
         fixNavigationBar();
@@ -348,15 +351,30 @@ public class MessageTranslateSheet extends BottomSheet {
         return parts;
     }
 
+    /** Replaces Telegram custom emoji spans with spaces, so their fallback emoji is not spoken. */
+    private static String withoutCustomEmoji(CharSequence text) {
+        if (!(text instanceof Spanned)) {
+            return text == null ? "" : text.toString();
+        }
+        Spanned spanned = (Spanned) text;
+        char[] chars = text.toString().toCharArray();
+        for (AnimatedEmojiSpan span : spanned.getSpans(0, spanned.length(), AnimatedEmojiSpan.class)) {
+            for (int i = Math.max(0, spanned.getSpanStart(span)); i < Math.min(chars.length, spanned.getSpanEnd(span)); i++) {
+                chars[i] = ' ';
+            }
+        }
+        return new String(chars);
+    }
+
     private void toggleSpeech(int side) {
         if (playingSide == side) {
             stopSpeech();
             return;
         }
         stopSpeech();
-        String text = side == SIDE_SOURCE ? sourceText : translatedText;
+        String text = side == SIDE_SOURCE ? sourceSpeechText : SpeechTextFilter.stripEmojis(translatedText);
         String language = side == SIDE_SOURCE ? sourceLanguage : TARGET_LANGUAGE;
-        if (TextUtils.isEmpty(text) || TextUtils.isEmpty(language)) {
+        if (text.trim().isEmpty() || TextUtils.isEmpty(language)) {
             return;
         }
         speechChunks = new ArrayList<>();
