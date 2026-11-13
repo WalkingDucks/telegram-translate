@@ -366,12 +366,7 @@ public class ApplicationLoader extends Application {
 
     public static void startPushService() {
         SharedPreferences preferences = MessagesController.getGlobalNotificationsSettings();
-        boolean enabled;
-        if (preferences.contains("pushService")) {
-            enabled = preferences.getBoolean("pushService", true);
-        } else {
-            enabled = MessagesController.getMainSettings(UserConfig.selectedAccount).getBoolean("keepAliveService", false);
-        }
+        boolean enabled = KeepAliveSettings.isKeepAliveServiceEnabled(preferences);
         if (enabled) {
             try {
                 applicationContext.startService(new Intent(applicationContext, NotificationsService.class));

@@ -34,7 +34,7 @@ public class NotificationsService extends Service {
     public void onDestroy() {
         super.onDestroy();
         SharedPreferences preferences = MessagesController.getGlobalNotificationsSettings();
-        if (preferences.getBoolean("pushService", true)) {
+        if (KeepAliveSettings.isKeepAliveServiceEnabled(preferences)) {
             Intent intent = new Intent("org.telegram.start");
             intent.setPackage(getPackageName());
             sendBroadcast(intent);
