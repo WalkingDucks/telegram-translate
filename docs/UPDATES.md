@@ -74,8 +74,10 @@ upstream version. A new release is marked "latest".
 If the tag push or `gh release create` fails, the script prints the exact commands for its
 state. Either finish the release (push the tag if it was not pushed, then
 `gh release create <tag> <apk> -R WalkingDucks/telegram-translate --verify-tag --title <tag>`
-with the APK path it printed), or undo it with `git tag -d <tag>` and
-`git push private :refs/tags/<tag>`, then run the script again.
+with the APK path it printed; if the release exists but has no APK, use
+`gh release upload <tag> <apk> -R WalkingDucks/telegram-translate` instead), or undo it with
+`gh release delete <tag> -R WalkingDucks/telegram-translate --yes` (if a release was created),
+`git tag -d <tag>` and `git push private :refs/tags/<tag>`, then run the script again.
 
 ### Version code
 
