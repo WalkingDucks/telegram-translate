@@ -150,6 +150,30 @@ android {
                 targets 'tmessages.49'
             }
         }
+
+        // Optional api_id/api_hash injected at build time (CI). 0/"" keeps the values in BuildVars.
+        def apiId = forkProp('TT_API_ID')
+        def apiHash = forkProp('TT_API_HASH')
+        if ((apiId == null) != (apiHash == null)) {
+            throw new GradleException("Set both TT_API_ID and TT_API_HASH, or neither")
+        }
+        if (apiId != null && !(apiId ==~ /[1-9][0-9]{0,9}/ && apiId.toLong() <= Integer.MAX_VALUE)) {
+            throw new GradleException("TT_API_ID must be a positive number up to " + Integer.MAX_VALUE)
+        }
+        if (apiHash != null && !(apiHash ==~ /[0-9a-f]{32}/)) {
+            throw new GradleException("TT_API_HASH must be 32 lowercase hex characters")
+        }
+        buildConfigField "int", "TT_API_ID", apiId ?: "0"
+        buildConfigField "String", "TT_API_HASH", "\"" + (apiHash ?: "") + "\""
+
+        // Optional ABI override, e.g. TT_ABI_FILTERS=arm64-v8a, to cut native build time.
+        def abiOverride = forkAbiFilters()
+        if (abiOverride != null) {
+            ndk {
+                abiFilters.clear()
+                abiFilters.addAll(abiOverride)
+            }
+        }
     }
 
     buildTypes {

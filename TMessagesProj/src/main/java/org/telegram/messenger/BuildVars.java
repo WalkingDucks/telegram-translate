@@ -43,6 +43,14 @@ public class BuildVars {
     // works only on official app ids, disable on your forks
     public static boolean SUPPORTS_PASSKEYS = true;
 
+    // Fork: api_id/api_hash injected at build time (TT_API_ID / TT_API_HASH, see docs/UPDATES.md).
+    static {
+        if (BuildConfig.TT_API_ID != 0 && BuildConfig.TT_API_HASH.length() > 0) {
+            APP_ID = BuildConfig.TT_API_ID;
+            APP_HASH = BuildConfig.TT_API_HASH;
+        }
+    }
+
     static {
         if (ApplicationLoader.applicationContext != null) {
             SharedPreferences sharedPreferences = ApplicationLoader.applicationContext.getSharedPreferences("systemConfig", Context.MODE_PRIVATE);

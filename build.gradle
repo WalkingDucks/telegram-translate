@@ -17,6 +17,31 @@ repositories {
     google()
 }
 
+// Fork release settings (signing key, api_id/api_hash, version patch, ABIs).
+// Read from an environment variable first, then from a Gradle property
+// (-P or ~/.gradle/gradle.properties). Returns null when unset or blank.
+// See docs/UPDATES.md.
+ext.forkProp = { String name ->
+    def value = System.getenv(name) ?: rootProject.findProperty(name)
+    value = value?.toString()?.trim()
+    return value ? value : null
+}
+
+// TT_ABI_FILTERS (comma-separated) as a validated list, or null when unset.
+ext.forkAbiFilters = { ->
+    def raw = forkProp('TT_ABI_FILTERS')
+    if (raw == null) {
+        return null
+    }
+    def known = ['armeabi-v7a', 'arm64-v8a', 'x86', 'x86_64']
+    def abis = raw.split(',')*.trim().findAll { it }.unique()
+    def unknown = abis - known
+    if (abis.isEmpty() || !unknown.isEmpty()) {
+        throw new GradleException("TT_ABI_FILTERS must list ABIs from " + known.join(', ') + ", got: " + raw)
+    }
+    return abis
+}
+
 // Strip JLatexMath fonts we don't ship (transitive AAR assets from
 // io.noties.markwon:ext-latex -> ru.noties:jlatexmath-android, ~764 KB total under
 // assets/org/scilab/forge/jlatexmath/fonts/). Has to live in the APK modules — a
