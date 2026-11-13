@@ -102,7 +102,7 @@ certs="$("$BUILD_TOOLS/apksigner" verify --print-certs "$APK")"
 actual_cert="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' <<<"$certs")"
 [[ "$actual_cert" == "$EXPECTED_CERT" ]] \
     || die "APK signed with $actual_cert, expected $EXPECTED_CERT"
-[[ "$(grep -c '^Signer #' <<<"$certs")" -eq 1 ]] || die "APK has more than one signer"
+[[ "$(grep -c '^Signer #[0-9]* certificate DN:' <<<"$certs")" -eq 1 ]] || die "APK has more than one signer"
 
 badging="$("$BUILD_TOOLS/aapt" dump badging "$APK")"
 pkg_line="$(grep '^package:' <<<"$badging")"
