@@ -17,6 +17,16 @@ repositories {
     google()
 }
 
+// Fork release settings (signing key, api_id/api_hash, version patch, ABIs).
+// Read from an environment variable first, then from a Gradle property
+// (-P or ~/.gradle/gradle.properties). Returns null when unset or blank.
+// See docs/UPDATES.md.
+ext.forkProp = { String name ->
+    def value = System.getenv(name) ?: rootProject.findProperty(name)
+    value = value?.toString()?.trim()
+    return value ? value : null
+}
+
 // Strip JLatexMath fonts we don't ship (transitive AAR assets from
 // io.noties.markwon:ext-latex -> ru.noties:jlatexmath-android, ~764 KB total under
 // assets/org/scilab/forge/jlatexmath/fonts/). Has to live in the APK modules — a
