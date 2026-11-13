@@ -37,7 +37,8 @@ EXPECTED_NAME="$VERSION_NAME-f$PATCH"
 
 # --- Preconditions ---------------------------------------------------------------------
 # Untracked files count too (ignored ones do not): they could end up in the build.
-dirty="$(git status --porcelain | grep -vx " M $BUILD_VARS" || true)"
+status="$(git status --porcelain --untracked-files=normal)" || die "git status failed"
+dirty="$(grep -vxF " M $BUILD_VARS" <<<"$status" || true)"
 [[ -z "$dirty" ]] || die "working tree is not clean (only an unstaged change to $BUILD_VARS is allowed):
 $dirty"
 git rev-parse -q --verify "refs/tags/$TAG" >/dev/null && die "tag $TAG already exists locally"
@@ -96,7 +97,8 @@ BUILD_TOOLS="$(ls -d "$SDK_DIR"/build-tools/* 2>/dev/null | sort -V | tail -n 1)
     || die "no Android SDK build-tools with apksigner and aapt; set ANDROID_HOME or sdk.dir in local.properties"
 
 # --- Build -----------------------------------------------------------------------------
-OUT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/telegram-translate-$TAG.XXXXXX")"
+TMP_ROOT="${TMPDIR:-/tmp}"
+OUT_DIR="$(mktemp -d "${TMP_ROOT%/}/telegram-translate-$TAG.XXXXXX")"
 LOG="$OUT_DIR/build.log"
 echo "building $TAG (versionCode $EXPECTED_CODE, ABIs $TT_ABI_FILTERS), log: $LOG"
 set +e
@@ -143,7 +145,9 @@ publish_failed() {
         echo "error: release $TAG is incomplete. Either finish it:"
         [[ "$pushed" == 1 ]] || echo "  git push $REMOTE refs/tags/$TAG"
         echo "  gh release create $TAG $ASSET -R $GH_REPO --verify-tag --title $TAG"
+        echo "  (if the release exists without the APK: gh release upload $TAG $ASSET -R $GH_REPO)"
         echo "or undo it:"
+        echo "  gh release delete $TAG -R $GH_REPO --yes   # if a release was created"
         echo "  git tag -d $TAG"
         echo "  git push $REMOTE :refs/tags/$TAG   # if the tag reached $REMOTE"
     } >&2
@@ -151,6 +155,7 @@ publish_failed() {
 pushed=0
 git tag -a "$TAG" -m "$TAG"
 trap publish_failed ERR
+trap 'publish_failed; exit 130' INT TERM
 git push "$REMOTE" "refs/tags/$TAG"
 pushed=1
 gh release create "$TAG" "$ASSET" -R "$GH_REPO" --verify-tag --title "$TAG" --notes "$(cat <<EOF
@@ -160,5 +165,5 @@ Fork release $EXPECTED_NAME (versionCode $EXPECTED_CODE), built locally from $(g
 - Signing certificate SHA-256: \`$actual_cert\`
 EOF
 )"
-trap - ERR
+trap - ERR INT TERM
 echo "released $TAG: $ASSET (sha256 $APK_SHA)"
