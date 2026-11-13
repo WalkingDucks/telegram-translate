@@ -18,8 +18,9 @@ BUILD_VARS="TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java"
 
 die() { echo "error: $*" >&2; exit 1; }
 
-# Prints the value of key $2 in properties file $1 (first match, no trailing CR).
-prop() { sed -n "s/^[[:space:]]*$2[[:space:]]*=[[:space:]]*//p" "$1" | head -n 1 | tr -d '\r'; }
+# Prints the value of key $2 in properties file $1 (first match, trailing whitespace and CR
+# trimmed, as Gradle's forkProp does).
+prop() { sed -n "s/^[[:space:]]*$2[[:space:]]*=[[:space:]]*//p" "$1" | head -n 1 | sed 's/[[:space:]]*$//'; }
 
 cd "$(git rev-parse --show-toplevel)"
 
@@ -35,17 +36,19 @@ EXPECTED_NAME="$VERSION_NAME-f$PATCH"
 [[ "$TAG" == "v$EXPECTED_NAME" ]] || die "write the tag as v$EXPECTED_NAME"
 
 # --- Preconditions ---------------------------------------------------------------------
-dirty="$(git status --porcelain --untracked-files=no | grep -v " $BUILD_VARS\$" || true)"
-[[ -z "$dirty" ]] || die "tracked files have uncommitted changes (only $BUILD_VARS may differ):
+# Untracked files count too (ignored ones do not): they could end up in the build.
+dirty="$(git status --porcelain | grep -vx " M $BUILD_VARS" || true)"
+[[ -z "$dirty" ]] || die "working tree is not clean (only an unstaged change to $BUILD_VARS is allowed):
 $dirty"
 git rev-parse -q --verify "refs/tags/$TAG" >/dev/null && die "tag $TAG already exists locally"
 git ls-remote --exit-code --tags "$REMOTE" "refs/tags/$TAG" >/dev/null 2>&1 \
     && die "tag $TAG already exists on $REMOTE"
 gh release view "$TAG" -R "$GH_REPO" >/dev/null 2>&1 && die "release $TAG already exists"
-# A tag push must not start an Actions run (no quota): the release workflow has to be off.
-if gh workflow list -R "$GH_REPO" --all | awk -F'\t' '$2 == "active"' | grep -qi release; then
-    die "a release workflow is active on $GH_REPO; disable it first (gh workflow disable)"
-fi
+# A tag push must not start an Actions run (no quota): every workflow has to be off.
+workflows="$(gh workflow list -R "$GH_REPO" --all)" || die "could not list workflows on $GH_REPO"
+active="$(awk -F'\t' '$2 == "active"' <<<"$workflows")"
+[[ -z "$active" ]] || die "workflows are active on $GH_REPO; disable them first (gh workflow disable):
+$active"
 
 # --- Signing and api credentials (never echoed) ----------------------------------------
 KS_PROPS="$CONFIG_DIR/keystore.properties"
@@ -63,6 +66,7 @@ API_PROPS="$CONFIG_DIR/api.properties"
 if [[ -f "$API_PROPS" ]]; then
     TT_API_ID="$(prop "$API_PROPS" apiId)"
     TT_API_HASH="$(prop "$API_PROPS" apiHash)"
+    [[ -n "$TT_API_ID" && -n "$TT_API_HASH" ]] || die "$API_PROPS lacks a value for apiId or apiHash"
     export TT_API_ID TT_API_HASH
     echo "api_id: from $API_PROPS"
 else
@@ -76,18 +80,30 @@ export TT_FORK_PATCH="$PATCH"
 export TT_ABI_FILTERS="${TT_ABI_FILTERS:-arm64-v8a}"
 
 # Expected signing certificate, from the keystore.
-EXPECTED_CERT="$("$JAVA_HOME/bin/keytool" -exportcert -keystore "$TT_KEYSTORE_FILE" \
+KEYTOOL="$JAVA_HOME/bin/keytool"
+[[ -x "$KEYTOOL" ]] || die "no keytool at $KEYTOOL; set JAVA_HOME_OVERRIDE"
+EXPECTED_CERT="$("$KEYTOOL" -exportcert -keystore "$TT_KEYSTORE_FILE" \
     -alias "$TT_KEY_ALIAS" -storepass:env TT_KEYSTORE_PASSWORD 2>/dev/null \
-    | openssl dgst -sha256 -r | cut -d' ' -f1)"
-[[ "$EXPECTED_CERT" =~ ^[0-9a-f]{64}$ ]] || die "could not read the certificate from the keystore"
+    | openssl dgst -sha256 -r | cut -d' ' -f1)" || EXPECTED_CERT=""
+[[ "$EXPECTED_CERT" =~ ^[0-9a-f]{64}$ ]] \
+    || die "keytool could not read the certificate of alias $TT_KEY_ALIAS from $TT_KEYSTORE_FILE"
+
+# Android SDK tools for the checks, found before the long build.
+SDK_DIR="${ANDROID_HOME:-}"
+[[ -n "$SDK_DIR" || ! -f local.properties ]] || SDK_DIR="$(prop local.properties sdk.dir)"
+BUILD_TOOLS="$(ls -d "$SDK_DIR"/build-tools/* 2>/dev/null | sort -V | tail -n 1)" || BUILD_TOOLS=""
+[[ -n "$SDK_DIR" && -x "$BUILD_TOOLS/apksigner" && -x "$BUILD_TOOLS/aapt" ]] \
+    || die "no Android SDK build-tools with apksigner and aapt; set ANDROID_HOME or sdk.dir in local.properties"
 
 # --- Build -----------------------------------------------------------------------------
-LOG="${TMPDIR:-/tmp}/telegram-translate-$TAG-build.log"
+OUT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/telegram-translate-$TAG.XXXXXX")"
+LOG="$OUT_DIR/build.log"
 echo "building $TAG (versionCode $EXPECTED_CODE, ABIs $TT_ABI_FILTERS), log: $LOG"
 set +e
 ./gradlew --no-daemon :TMessagesProj_App:assembleAfatFork >"$LOG" 2>&1
 status=$?
 set -e
+unset TT_KEYSTORE_PASSWORD TT_KEY_PASSWORD TT_API_ID TT_API_HASH
 echo "build exit=$status"
 tail -n 20 "$LOG"
 [[ $status -eq 0 ]] || die "build failed, see $LOG"
@@ -96,8 +112,6 @@ APK="TMessagesProj_App/build/outputs/apk/afat/fork/app.apk"
 [[ -f "$APK" ]] || die "no APK at $APK"
 
 # --- Checks ----------------------------------------------------------------------------
-SDK_DIR="${ANDROID_HOME:-$(prop local.properties sdk.dir)}"
-BUILD_TOOLS="$(ls -d "$SDK_DIR"/build-tools/* | sort -V | tail -n 1)"
 certs="$("$BUILD_TOOLS/apksigner" verify --print-certs "$APK")"
 actual_cert="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' <<<"$certs")"
 [[ "$actual_cert" == "$EXPECTED_CERT" ]] \
@@ -113,7 +127,6 @@ grep -q 'application-debuggable' <<<"$badging" && die "APK is debuggable"
 echo "checks ok: $pkg_line"
 echo "signer SHA-256: $actual_cert"
 
-OUT_DIR="$(mktemp -d)"
 ASSET="$OUT_DIR/telegram-translate-$EXPECTED_NAME.apk"
 cp "$APK" "$ASSET"
 APK_SHA="$(shasum -a 256 "$ASSET" | cut -d' ' -f1)"
@@ -124,8 +137,22 @@ if [[ -n "${TT_DRY_RUN:-}" ]]; then
 fi
 
 # --- Publish ---------------------------------------------------------------------------
+# On a failure from here on, print how to finish or undo the release (see docs/UPDATES.md).
+publish_failed() {
+    {
+        echo "error: release $TAG is incomplete. Either finish it:"
+        [[ "$pushed" == 1 ]] || echo "  git push $REMOTE refs/tags/$TAG"
+        echo "  gh release create $TAG $ASSET -R $GH_REPO --verify-tag --title $TAG"
+        echo "or undo it:"
+        echo "  git tag -d $TAG"
+        echo "  git push $REMOTE :refs/tags/$TAG   # if the tag reached $REMOTE"
+    } >&2
+}
+pushed=0
 git tag -a "$TAG" -m "$TAG"
+trap publish_failed ERR
 git push "$REMOTE" "refs/tags/$TAG"
+pushed=1
 gh release create "$TAG" "$ASSET" -R "$GH_REPO" --verify-tag --title "$TAG" --notes "$(cat <<EOF
 Fork release $EXPECTED_NAME (versionCode $EXPECTED_CODE), built locally from $(git rev-parse --short "$TAG^{commit}").
 
@@ -133,4 +160,5 @@ Fork release $EXPECTED_NAME (versionCode $EXPECTED_CODE), built locally from $(g
 - Signing certificate SHA-256: \`$actual_cert\`
 EOF
 )"
+trap - ERR
 echo "released $TAG: $ASSET (sha256 $APK_SHA)"

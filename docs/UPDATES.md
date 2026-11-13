@@ -46,8 +46,8 @@ and read the `SHA256:` line. Each release's notes also list it.
 
 ## Cutting a release
 
-From a clean checkout of the commit to release (only `BuildVars.java` may have local
-changes):
+From a clean checkout of the commit to release (only `BuildVars.java` may have an unstaged
+change; untracked files that `.gitignore` does not cover also stop the script):
 
 ```sh
 scripts/release-local.sh v13.1.1-f1
@@ -60,11 +60,22 @@ the package, version code, version name and that it is not debuggable, then crea
 annotated tag, pushes only that tag to `private` and runs `gh release create` with the APK
 and its SHA-256 in the notes. `TT_ABI_FILTERS` defaults to `arm64-v8a` (check the phone with
 `adb shell getprop ro.product.cpu.abi`). `JAVA_HOME_OVERRIDE` replaces the default JBR 21 path.
+`TT_CONFIG_DIR` replaces `~/.config/telegram-translate`, `TT_REMOTE` the git remote (`private`)
+and `TT_GH_REPO` the GitHub repo (`WalkingDucks/telegram-translate`). The script refuses to run
+while any GitHub Actions workflow on the repo is active, or when `gh` cannot list them.
 
 Tag format: `v<APP_VERSION_NAME>-f<N>`. `APP_VERSION_NAME` is the upstream version in
 `gradle.properties` (the script checks they match). `N` is the fork release number for that
 upstream version, 0 to 99: use `f1`, `f2`, ... and start again at `f1` after merging a new
 upstream version. A new release is marked "latest".
+
+### Recovering from a failed release
+
+If the tag push or `gh release create` fails, the script prints the exact commands for its
+state. Either finish the release (push the tag if it was not pushed, then
+`gh release create <tag> <apk> -R WalkingDucks/telegram-translate --verify-tag --title <tag>`
+with the APK path it printed), or undo it with `git tag -d <tag>` and
+`git push private :refs/tags/<tag>`, then run the script again.
 
 ### Version code
 
