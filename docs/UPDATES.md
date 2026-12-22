@@ -1,16 +1,14 @@
 # Phone updates through GitHub Releases and Obtainium
 
-Releases are built, signed and checked on the Mac with `scripts/release-local.sh`, which then
-pushes the tag and attaches `telegram-translate-13.1.1-f1.apk` to a GitHub Release. Obtainium
-on the phone sees the release and offers the update. Publishing a release uses no GitHub
-Actions minutes.
+GitHub Actions brings in new Telegram versions, builds, tests and signs them, and publishes a
+GitHub Release (`.github/workflows/sync-upstream.yml` and `release.yml`). Obtainium on the phone
+sees the release and offers the update. No Mac is involved.
 
-The CI workflow `.github/workflows/release.yml` is disabled (`gh workflow disable`) because
-the account has no Actions quota. The script refuses to push a tag while a release workflow
-is active.
+`scripts/release-local.sh` does a release from the Mac instead, for when Actions is not
+available. It refuses to run while a workflow is active, so the two never publish the same tag.
 
 The `fork` build type gives package `org.telegram.messenger.beta` (installs beside the Play
-Store app, label "Telegram Beta"), uses the release library code, is not debuggable, and
+Store app, label "Unofficial Telegram Translate"), uses the release library code, is not debuggable, and
 skips R8 so fork code is not stripped.
 
 ## One-time setup (on the Mac)
@@ -45,6 +43,11 @@ Certificate SHA-256 (public): run
 and read the `SHA256:` line. Each release's notes also list it.
 
 ## Cutting a release
+
+With Actions on, push a tag on the commit to release: `git tag -a v13.4.6-f1 -m v13.4.6-f1`,
+then `git push private v13.4.6-f1`.
+
+From the Mac, with the workflows disabled:
 
 From a clean checkout of the commit to release (only `BuildVars.java` may have an unstaged
 change; untracked files that `.gitignore` does not cover also stop the script):
@@ -104,21 +107,49 @@ variables (or Gradle properties, for example in `~/.gradle/gradle.properties`) a
 
 `assembleAfatDebug` is unchanged.
 
+## Getting new Telegram versions
+
+`sync-upstream.yml` runs every day, and from the Actions tab with "Run workflow". It compares
+the default branch with the official source, `DrKLO/Telegram`:
+
+- Nothing new: it stops.
+- Clean merge: it tags the merge `v<version>-f<N>`, runs the unit tests, builds and signs the
+  APK, publishes the release and moves the default branch to it.
+- Conflict, or failed tests or build: it releases nothing and opens an issue, which GitHub
+  mails to you. It does not try that version again while the issue is open. To merge by hand:
+  branch off the default branch, `git merge` upstream master, resolve, open a pull request,
+  merge it, then push a tag (see "Cutting a release") and close the issue.
+
+The official source is published some time after a Play Store release, so the fork is always a
+little behind. In a public repo GitHub turns scheduled workflows off after 60 days without
+activity; turn it on again in the Actions tab.
+
+### Actions setup
+
+Secrets: `TT_KEYSTORE_BASE64`, `TT_KEYSTORE_PASSWORD`, `TT_KEY_PASSWORD`, `TT_API_ID`,
+`TT_API_HASH`. Variables: `TT_KEY_ALIAS`, `TT_CERT_SHA256` and optionally `TT_ABI_FILTERS`.
+Set them with `gh secret set` and `gh variable set`, reading values from the files below so they
+do not end up in the shell history. GitHub never shows secret values again, and does not give
+them to workflows started by pull requests from forks.
+
+Standard runners are free without limit for public repos. Private repos get a monthly allowance
+shared by all private repos of the account, and stop building when it is used up.
+
+To keep merges clean, put fork code in its own files and keep edits to upstream files small.
+Fork strings go in `res/values/strings_fork.xml` and are read with `context.getString(...)`:
+`LocaleController.getString(...)` only knows the strings in `strings.xml`.
+
 ## Phone setup (Obtainium)
 
 1. Install Obtainium (from its GitHub releases page or F-Droid / IzzyOnDroid). Allow it to
    install apps: Android Settings > Apps > Obtainium > Install unknown apps > Allow.
-2. Create a fine-grained token on GitHub: Settings > Developer settings > Personal access
-   tokens > Fine-grained tokens > Generate new token. Resource owner `WalkingDucks`,
-   Repository access "Only select repositories" > `telegram-translate`, Repository
-   permissions > Contents: Read-only (Metadata read-only is added automatically). Pick an
-   expiry and renew the token before it runs out.
-3. In Obtainium, Settings > GitHub: paste the token as the personal access token.
-4. Add app: URL `https://github.com/WalkingDucks/telegram-translate`. Leave "Include
+2. The repo is public, so no GitHub token is needed. A token set earlier in Obtainium keeps
+   working until it expires; then remove it.
+3. Add app: URL `https://github.com/WalkingDucks/telegram-translate`. Leave "Include
    prereleases" off. Optional APK filter regex: `telegram-translate-.*\.apk`.
-5. Settings: turn on background update checks and allow Obtainium notifications.
-6. After the first tag, check that Obtainium shows the app with that version (for example
-   `13.1.1-f1`). If not, open the app entry and refresh; a token or filter problem shows an
+4. Settings: turn on background update checks and allow Obtainium notifications.
+5. After the first tag, check that Obtainium shows the app with that version (for example
+   `13.1.1-f1`). If not, open the app entry and refresh; a filter problem shows an
    error there.
 
 ## One-time switch from the debug build
@@ -126,11 +157,11 @@ variables (or Gradle properties, for example in `~/.gradle/gradle.properties`) a
 The build on the phone today is signed with a different key, so Android will not update it
 in place. Do this once:
 
-1. Uninstall "Telegram Beta" (`org.telegram.messenger.beta`). Local data of that app goes
+1. Uninstall the old build (`org.telegram.messenger.beta`). Local data of that app goes
    (secret chats, local settings such as translation choices); cloud chats come back.
 2. Install the release from Obtainium.
 3. Log in again (the code arrives in the Play Store Telegram app).
 4. Check Settings > Notifications that the Keep-Alive Service and Background connection
-   are on, and allow "Telegram Beta" unrestricted battery use, so messages keep arriving.
+   are on, and allow the app unrestricted battery use, so messages keep arriving.
 
 After this, every new tag installs over the current version without logging in again.

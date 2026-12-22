@@ -13,12 +13,21 @@ on:
         description: 'Existing tag to build and (re)publish, e.g. v13.1.1-f1'
         required: true
         type: string
+  # Called by sync-upstream.yml.
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+      latest:
+        required: true
+        type: boolean
 
 permissions:
   contents: write
 
 concurrency:
-  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  group: release-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -26,7 +35,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 300
     env:
-      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+      TAG: ${{ inputs.tag || github.ref_name }}
       BUILD_TOOLS: '36.0.0'
     steps:
       - name: Check tag format
@@ -114,6 +123,12 @@ jobs:
             "platforms;android-36" "build-tools;$BUILD_TOOLS" "ndk;27.2.12479018" "cmake;3.22.1" > /dev/null
           echo "sdk.dir=$ANDROID_HOME" > local.properties
 
+      - name: Unit tests
+        run: |
+          ./gradlew :TMessagesProj:testDebugUnitTest \
+            -Dorg.gradle.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=1g" \
+            -Dorg.gradle.parallel=false
+
       - name: Decode keystore
         env:
           TT_KEYSTORE_BASE64: ${{ secrets.TT_KEYSTORE_BASE64 }}
@@ -177,14 +192,14 @@ jobs:
           { echo "path=$out"; echo "code=$expected_code"; } >> "$GITHUB_OUTPUT"
           sha256sum "$out"
 
-      # A tag push makes the release "latest". A manual run never does, so rebuilding an old
+      # A tag push and an upstream sync make the release "latest". A manual run never does, so rebuilding an old
       # tag cannot make Obtainium offer an older version.
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           APK: ${{ steps.apk.outputs.path }}
           CODE: ${{ steps.apk.outputs.code }}
-          LATEST: ${{ github.event_name == 'push' }}
+          LATEST: ${{ github.event_name == 'push' || inputs.latest == true }}
         run: |
           notes="Fork build ${TAG#v} (versionCode $CODE), package org.telegram.messenger.beta. SHA-256: $(sha256sum "$APK" | cut -d' ' -f1)"
           if gh release view "$TAG" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
