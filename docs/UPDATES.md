@@ -44,8 +44,14 @@ and read the `SHA256:` line. Each release's notes also list it.
 
 ## Cutting a release
 
-With Actions on, push a tag on the commit to release: `git tag -a v13.4.6-f1 -m v13.4.6-f1`,
-then `git push private v13.4.6-f1`.
+With Actions on, merging a pull request into the default branch is enough:
+`release-on-merge.yml` tags the merge with the next `v<version>-f<N>`, runs the tests, builds and
+publishes. Merges that only change docs, scripts or workflows release nothing. If the tests or
+the build fail, nothing is published, the tag is removed and the run shows as failed in the
+Actions tab; "Re-run all jobs" there tries again.
+
+To release a commit by hand, push a tag on it: `git tag -a v13.4.6-f3 -m v13.4.6-f3`, then
+`git push private v13.4.6-f3`.
 
 From the Mac, with the workflows disabled:
 
@@ -118,7 +124,7 @@ the default branch with the official source, `DrKLO/Telegram`:
 - Conflict, or failed tests or build: it releases nothing and opens an issue, which GitHub
   mails to you. It does not try that version again while the issue is open. To merge by hand:
   branch off the default branch, `git merge` upstream master, resolve, open a pull request,
-  merge it, then push a tag (see "Cutting a release") and close the issue.
+  merge it (that publishes the release) and close the issue.
 
 The official source is published some time after a Play Store release, so the fork is always a
 little behind. In a public repo GitHub turns scheduled workflows off after 60 days without
