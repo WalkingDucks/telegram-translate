@@ -56,6 +56,8 @@ public class MessageTranslateSheet extends BottomSheet {
     private static final int TRANSLATE_CHUNK_LENGTH = 1500;
     private static final int SPEECH_CHUNK_LENGTH = 200;
 
+    private static final int TELEGRAM_TIMEOUT_MS = 15000;
+
     private static final int STATE_LOADING = 0;
     private static final int STATE_READY = 1;
     private static final int STATE_FAILED = 2;
@@ -72,6 +74,8 @@ public class MessageTranslateSheet extends BottomSheet {
     private String sourceLanguage;
     private String translatedText;
     private int telegramRequestId;
+    // Set while a Telegram request runs; also tells a late answer from a current one.
+    private Runnable telegramTimeout;
     private boolean closed;
 
     private final TextView sourceLanguageView;
@@ -336,11 +340,20 @@ public class MessageTranslateSheet extends BottomSheet {
         textWithEntities.text = sourceText;
         req.text.add(textWithEntities);
         req.to_lang = TARGET_LANGUAGE;
+        // Without a connection the request waits forever, so stop it and offer "Try Again".
+        final Runnable timeout = () -> {
+            cancelTelegramRequest();
+            onTranslationFailed();
+        };
+        telegramTimeout = timeout;
+        AndroidUtilities.runOnUIThread(timeout, TELEGRAM_TIMEOUT_MS);
         telegramRequestId = ConnectionsManager.getInstance(currentAccount).sendRequest(req, (res, err) -> AndroidUtilities.runOnUIThread(() -> {
-            telegramRequestId = 0;
-            if (closed) {
+            if (closed || telegramTimeout != timeout) {
                 return;
             }
+            AndroidUtilities.cancelRunOnUIThread(timeout);
+            telegramTimeout = null;
+            telegramRequestId = 0;
             if (res instanceof TLRPC.TL_messages_translateResult && !((TLRPC.TL_messages_translateResult) res).result.isEmpty() && ((TLRPC.TL_messages_translateResult) res).result.get(0) != null) {
                 onTranslated(((TLRPC.TL_messages_translateResult) res).result.get(0).text);
                 if (sourceLanguage == null && LanguageDetector.hasSupport()) {
@@ -355,6 +368,17 @@ public class MessageTranslateSheet extends BottomSheet {
                 onTranslationFailed();
             }
         }));
+    }
+
+    private void cancelTelegramRequest() {
+        if (telegramTimeout != null) {
+            AndroidUtilities.cancelRunOnUIThread(telegramTimeout);
+            telegramTimeout = null;
+        }
+        if (telegramRequestId != 0) {
+            ConnectionsManager.getInstance(currentAccount).cancelRequest(telegramRequestId, true);
+            telegramRequestId = 0;
+        }
     }
 
     private static String httpGet(String url) throws Exception {
@@ -551,10 +575,7 @@ public class MessageTranslateSheet extends BottomSheet {
     public void dismiss() {
         closed = true;
         stopSpeech();
-        if (telegramRequestId != 0) {
-            ConnectionsManager.getInstance(currentAccount).cancelRequest(telegramRequestId, true);
-            telegramRequestId = 0;
-        }
+        cancelTelegramRequest();
         super.dismiss();
     }
 
