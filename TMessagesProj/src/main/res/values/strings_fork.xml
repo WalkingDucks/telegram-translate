@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Strings added by this fork. Kept apart from strings.xml so upstream merges do not conflict. -->
+<resources>
+    <string name="TranslateOriginal">Original</string>
+    <string name="TranslateListen">Listen</string>
+    <string name="TranslateListenStop">Stop</string>
+    <string name="TranslateListenFailed">Could not play audio.</string>
+    <string name="KeepAliveChannelName">Background connection</string>
+    <string name="KeepAliveNotificationText">Connected for message notifications</string>
+    <string name="ForkAppName" translatable="false">Unofficial Telegram Translate</string>
+</resources>
