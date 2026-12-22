@@ -1,0 +1,148 @@
+# Brings new versions of the official app (DrKLO/Telegram) into the fork and releases them.
+# Clean merge: tag it, build, test and publish it (release.yml), then move the default branch to it.
+# Conflict or failed build: publish nothing and open an issue. While that issue is open the same
+# version is not tried again. See docs/UPDATES.md.
+name: Sync upstream
+
+on:
+  schedule:
+    - cron: '17 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_URL: https://github.com/DrKLO/Telegram.git
+  DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+
+jobs:
+  merge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      issues: write
+    outputs:
+      tag: ${{ steps.merge.outputs.tag }}
+      title: ${{ steps.merge.outputs.title }}
+    steps:
+      - name: Check out the default branch
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          submodules: false
+
+      - name: Merge upstream
+        id: merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git fetch --quiet --no-tags --no-recurse-submodules "$UPSTREAM_URL" master
+          upstream=$(git rev-parse FETCH_HEAD)
+          if git merge-base --is-ancestor "$upstream" HEAD; then
+            echo "Up to date with upstream $upstream"
+            exit 0
+          fi
+          version=$(git show "$upstream:gradle.properties" | sed -n 's/^APP_VERSION_NAME=//p' | tr -d '\r ')
+          code=$(git show "$upstream:gradle.properties" | sed -n 's/^APP_VERSION_CODE=//p' | tr -d '\r ')
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || ! "$code" =~ ^[0-9]+$ ]]; then
+            echo "::error::Unexpected version in upstream gradle.properties"
+            exit 1
+          fi
+          title="Upstream Telegram $version ($code) needs a manual merge"
+          echo "title=$title" >> "$GITHUB_OUTPUT"
+          open=$(gh issue list -R "$GITHUB_REPOSITORY" --state open --limit 200 --json title --jq '.[].title')
+          if grep -qxF "$title" <<< "$open"; then
+            echo "::notice::Skipped, an issue is open: $title"
+            exit 0
+          fi
+
+          git config user.name "$GITHUB_REPOSITORY_OWNER"
+          git config user.email "$GITHUB_REPOSITORY_OWNER_ID+$GITHUB_REPOSITORY_OWNER@users.noreply.github.com"
+          if ! git merge --no-ff -m "$(date -u '+%d::%m::%Y') Merge upstream Telegram $version ($code)" "$upstream"; then
+            files=$(git diff --name-only --diff-filter=U)
+            git merge --abort
+            gh issue create -R "$GITHUB_REPOSITORY" --title "$title" --body "The automatic merge of DrKLO/Telegram \`$upstream\` has conflicts in:
+
+          \`\`\`
+          $files
+          \`\`\`
+
+          Resolve them on a branch and merge it (steps in docs/UPDATES.md), then close this issue."
+            echo "::warning::Conflicts with upstream $version, opened an issue"
+            exit 0
+          fi
+
+          last=$(git tag --list "v$version-f*" | sed -n 's/.*-f\([0-9][0-9]*\)$/\1/p' | sort -n | tail -n 1)
+          tag="v$version-f$(( ${last:-0} + 1 ))"
+          git tag -a "$tag" -m "$tag"
+          git push --quiet origin "refs/tags/$tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  release:
+    needs: merge
+    if: needs.merge.outputs.tag != ''
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: ${{ needs.merge.outputs.tag }}
+      latest: true
+    secrets: inherit
+
+  update-branch:
+    needs: [merge, release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.merge.outputs.tag }}
+    steps:
+      - name: Check out the released merge
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: refs/tags/${{ needs.merge.outputs.tag }}
+          fetch-depth: 0
+          submodules: false
+
+      # Not forced: if the branch got new commits meanwhile, this fails and an issue is opened.
+      - name: Move the default branch to it
+        run: git push origin "HEAD:refs/heads/$DEFAULT_BRANCH"
+
+  report-failure:
+    needs: [merge, release, update-branch]
+    if: failure() && needs.merge.outputs.tag != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.merge.outputs.tag }}
+      TITLE: ${{ needs.merge.outputs.title }}
+      RELEASE_RESULT: ${{ needs.release.result }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Remove the unreleased tag and open an issue
+        run: |
+          if [ "$RELEASE_RESULT" = success ]; then
+            body="$TAG was released, but the default branch could not be moved to it. Merge the tag $TAG into the default branch, then close this issue. Run: $RUN_URL"
+          else
+            if gh release view "$TAG" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+              kept="A release for $TAG exists; check it."
+            else
+              gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/tags/$TAG"
+              kept="Nothing was released."
+            fi
+            body="The merge was clean but the tests or the build failed. $kept Close this issue to try again. Run: $RUN_URL"
+          fi
+          gh issue create -R "$GITHUB_REPOSITORY" --title "$TITLE" --body "$body"

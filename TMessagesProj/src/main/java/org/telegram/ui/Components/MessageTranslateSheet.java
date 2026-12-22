@@ -4,6 +4,8 @@ import static org.telegram.messenger.AndroidUtilities.dp;
 import static org.telegram.messenger.LocaleController.getString;
 
 import android.content.Context;
+import android.graphics.Canvas;
+import android.graphics.Path;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffColorFilter;
 import android.media.AudioAttributes;
@@ -44,14 +46,19 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 
 /**
- * Single-message translation sheet: original text on top, English translation below,
- * each with a speaker (Google Translate online voice) and a copy button.
+ * Single-message translation sheet: a card with the original text and a card with the English translation.
+ * The original has small speaker (Google Translate online voice) and copy buttons in its card.
+ * The translation has its buttons in a row under the text that stays visible while the text scrolls.
  */
 public class MessageTranslateSheet extends BottomSheet {
 
     private static final String TARGET_LANGUAGE = "en";
     private static final int TRANSLATE_CHUNK_LENGTH = 1500;
     private static final int SPEECH_CHUNK_LENGTH = 200;
+
+    private static final int STATE_LOADING = 0;
+    private static final int STATE_READY = 1;
+    private static final int STATE_FAILED = 2;
 
     private static final int SIDE_NONE = -1;
     private static final int SIDE_SOURCE = 0;
@@ -68,10 +75,12 @@ public class MessageTranslateSheet extends BottomSheet {
     private boolean closed;
 
     private final TextView sourceLanguageView;
-    private final TextView targetTextView;
     private final ImageView sourceSpeakerButton;
-    private final ImageView targetSpeakerButton;
-    private final ImageView targetCopyButton;
+    private final View targetLoadingView;
+    private final TextView targetTextView;
+    private final PillButton targetSpeakerButton;
+    private final PillButton targetCopyButton;
+    private final PillButton retryButton;
 
     private MediaPlayer player;
     private int playingSide = SIDE_NONE;
@@ -101,99 +110,154 @@ public class MessageTranslateSheet extends BottomSheet {
         this.noforwards = noforwards;
         this.sourceLanguage = TextUtils.isEmpty(fromLanguageHint) || "und".equals(fromLanguageHint) ? null : fromLanguageHint;
         fixNavigationBar();
-        setTitle(getString(R.string.TranslateMessage), true);
 
-        LinearLayout layout = new LinearLayout(context);
-        layout.setOrientation(LinearLayout.VERTICAL);
-        layout.setPadding(0, dp(4), 0, dp(8));
+        LinearLayout root = new LinearLayout(context);
+        root.setOrientation(LinearLayout.VERTICAL);
 
+        View handle = new View(context);
+        handle.setBackground(Theme.createRoundRectDrawable(dp(2), getThemedColor(Theme.key_sheet_scrollUp)));
+        root.addView(handle, LayoutHelper.createLinear(32, 4, Gravity.CENTER_HORIZONTAL, 0, 8, 0, 0));
+
+        TextView titleView = new TextView(context);
+        titleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 20);
+        titleView.setTypeface(AndroidUtilities.bold());
+        titleView.setTextColor(getThemedColor(Theme.key_dialogTextBlack));
+        titleView.setGravity(LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT);
+        titleView.setText(getString(R.string.TranslateMessage));
+        root.addView(titleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 16, 12, 16, 12));
+
+        LinearLayout cards = new LinearLayout(context);
+        cards.setOrientation(LinearLayout.VERTICAL);
+        cards.setPadding(dp(16), 0, dp(16), 0);
+
+        // Original: secondary, so its actions are small icon buttons beside the language name.
+        LinearLayout sourceCard = createCard(context);
         sourceLanguageView = createLanguageView(context);
-        layout.addView(sourceLanguageView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 21, 0, 21, 4));
-        TextView sourceTextView = createTextView(context);
-        sourceTextView.setText(Emoji.replaceEmoji(sourceText, sourceTextView.getPaint().getFontMetricsInt(), false));
-        layout.addView(sourceTextView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 21, 0, 21, 0));
-
-        LinearLayout sourceActions = new LinearLayout(context);
-        sourceSpeakerButton = createActionButton(context, R.drawable.msg_voice_speaker, getString(R.string.TranslateListen), v -> toggleSpeech(SIDE_SOURCE));
-        sourceActions.addView(sourceSpeakerButton, LayoutHelper.createLinear(40, 40));
-        ImageView sourceCopyButton = createActionButton(context, R.drawable.msg_copy, getString(R.string.Copy), v -> copy(sourceText));
+        sourceSpeakerButton = createIconButton(context, R.drawable.msg_voice_speaker, context.getString(R.string.TranslateListen), v -> toggleSpeech(SIDE_SOURCE));
+        ImageView sourceCopyButton = createIconButton(context, R.drawable.msg_copy, getString(R.string.Copy), v -> copy(sourceText));
         sourceCopyButton.setVisibility(noforwards ? View.GONE : View.VISIBLE);
-        sourceActions.addView(sourceCopyButton, LayoutHelper.createLinear(40, 40, 4, 0, 0, 0));
-        layout.addView(sourceActions, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 13, 4, 13, 8));
+        LinearLayout sourceHeader = new LinearLayout(context);
+        sourceHeader.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams labelParams = LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, 16, 0, 16, 0);
+        if (LocaleController.isRTL) {
+            sourceHeader.addView(sourceCopyButton, LayoutHelper.createLinear(48, 48));
+            sourceHeader.addView(sourceSpeakerButton, LayoutHelper.createLinear(48, 48));
+            sourceHeader.addView(sourceLanguageView, labelParams);
+        } else {
+            sourceHeader.addView(sourceLanguageView, labelParams);
+            sourceHeader.addView(sourceSpeakerButton, LayoutHelper.createLinear(48, 48));
+            sourceHeader.addView(sourceCopyButton, LayoutHelper.createLinear(48, 48));
+        }
+        sourceCard.addView(sourceHeader, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48, 0, 4, 0, 0));
+        TextView sourceTextView = createTextView(context, SharedConfig.fontSize);
+        sourceTextView.setText(Emoji.replaceEmoji(sourceText, sourceTextView.getPaint().getFontMetricsInt(), false));
+        sourceCard.addView(sourceTextView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 16, 0, 16, 16));
+        cards.addView(sourceCard, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 12));
 
-        View divider = new View(context);
-        divider.setBackgroundColor(getThemedColor(Theme.key_divider));
-        layout.addView(divider, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 1, 21, 0, 21, 12));
-
+        // Translation: what the user opened the sheet for, so larger text.
+        LinearLayout targetCard = createCard(context);
         TextView targetLanguageView = createLanguageView(context);
         targetLanguageView.setText(languageTitle(TARGET_LANGUAGE));
-        layout.addView(targetLanguageView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 21, 0, 21, 4));
-        targetTextView = createTextView(context);
-        targetTextView.setTextColor(getThemedColor(Theme.key_dialogTextGray3));
-        targetTextView.setText(getString(R.string.Loading));
-        layout.addView(targetTextView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 21, 0, 21, 0));
-
-        LinearLayout targetActions = new LinearLayout(context);
-        targetSpeakerButton = createActionButton(context, R.drawable.msg_voice_speaker, getString(R.string.TranslateListen), v -> toggleSpeech(SIDE_TARGET));
-        targetActions.addView(targetSpeakerButton, LayoutHelper.createLinear(40, 40));
-        targetCopyButton = createActionButton(context, R.drawable.msg_copy, getString(R.string.Copy), v -> copy(translatedText));
-        targetActions.addView(targetCopyButton, LayoutHelper.createLinear(40, 40, 4, 0, 0, 0));
-        layout.addView(targetActions, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 13, 4, 13, 0));
-        setTargetActionsEnabled(false);
-
-        updateSourceLanguage();
+        targetCard.addView(targetLanguageView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 16, 16, 16, 8));
+        targetLoadingView = new LoadingLinesView(context, getThemedColor(Theme.key_dialogTextBlack));
+        targetLoadingView.setContentDescription(getString(R.string.Loading));
+        targetCard.addView(targetLoadingView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LoadingLinesView.HEIGHT_DP, 16, 0, 16, 16));
+        targetTextView = createTextView(context, SharedConfig.fontSize + 2);
+        targetCard.addView(targetTextView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 16, 0, 16, 16));
+        cards.addView(targetCard, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
         ScrollView scrollView = new ScrollView(context);
-        scrollView.addView(layout);
-        setCustomView(scrollView);
+        scrollView.setVerticalScrollBarEnabled(false);
+        scrollView.addView(cards);
+        root.addView(scrollView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 0, 1f));
+
+        PillButton.Row actions = new PillButton.Row(context);
+        targetSpeakerButton = new PillButton(context, PillButton.STYLE_FILLED, resourcesProvider);
+        targetSpeakerButton.set(R.drawable.msg_voice_speaker, context.getString(R.string.TranslateListen));
+        targetSpeakerButton.setOnClickListener(v -> toggleSpeech(SIDE_TARGET));
+        actions.addView(targetSpeakerButton);
+        targetCopyButton = new PillButton(context, PillButton.STYLE_TONAL, resourcesProvider);
+        targetCopyButton.set(R.drawable.msg_copy, getString(R.string.Copy));
+        targetCopyButton.setOnClickListener(v -> copy(translatedText));
+        actions.addView(targetCopyButton);
+        retryButton = new PillButton(context, PillButton.STYLE_FILLED, resourcesProvider);
+        retryButton.set(R.drawable.msg_retry, getString(R.string.TryAgain));
+        retryButton.setOnClickListener(v -> startTranslation());
+        actions.addView(retryButton);
+        root.addView(actions, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 16, 12, 16, 16));
+
+        updateSourceLanguage();
+        setCustomView(root);
 
         if (noforwards) {
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         }
 
+        startTranslation();
+    }
+
+    private void startTranslation() {
+        setTargetState(STATE_LOADING);
         translateWithGoogle();
+    }
+
+    private LinearLayout createCard(Context context) {
+        LinearLayout card = new LinearLayout(context);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(Theme.createRoundRectDrawable(dp(24), getThemedColor(Theme.key_dialogBackgroundGray)));
+        return card;
     }
 
     private TextView createLanguageView(Context context) {
         TextView view = new TextView(context);
-        view.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
+        view.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12);
         view.setTypeface(AndroidUtilities.bold());
-        view.setTextColor(getThemedColor(Theme.key_windowBackgroundWhiteBlueHeader));
+        // Faded text color: the gray dialog text keys are too faint on the card surface.
+        view.setTextColor(Theme.multAlpha(getThemedColor(Theme.key_dialogTextBlack), .7f));
+        view.setSingleLine(true);
+        view.setEllipsize(TextUtils.TruncateAt.END);
         view.setGravity(LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT);
         return view;
     }
 
-    private TextView createTextView(Context context) {
+    private TextView createTextView(Context context, int textSize) {
         TextView view = new TextView(context);
-        view.setTextSize(TypedValue.COMPLEX_UNIT_DIP, SharedConfig.fontSize);
+        view.setTextSize(TypedValue.COMPLEX_UNIT_DIP, textSize);
+        view.setLineSpacing(dp(2), 1f);
         view.setTextColor(getThemedColor(Theme.key_dialogTextBlack));
         view.setHighlightColor(getThemedColor(Theme.key_chat_inTextSelectionHighlight));
         view.setTextIsSelectable(!noforwards);
         return view;
     }
 
-    private ImageView createActionButton(Context context, int iconRes, String description, View.OnClickListener onClick) {
+    private ImageView createIconButton(Context context, int iconRes, String description, View.OnClickListener onClick) {
         ImageView button = new ImageView(context);
         button.setScaleType(ImageView.ScaleType.CENTER);
         button.setImageResource(iconRes);
-        button.setColorFilter(new PorterDuffColorFilter(getThemedColor(Theme.key_dialogIcon), PorterDuff.Mode.SRC_IN));
+        button.setColorFilter(new PorterDuffColorFilter(getThemedColor(Theme.key_dialogTextBlue2), PorterDuff.Mode.SRC_IN));
         button.setBackground(Theme.createSelectorDrawable(getThemedColor(Theme.key_listSelector), Theme.RIPPLE_MASK_CIRCLE_20DP));
         button.setContentDescription(description);
         button.setOnClickListener(onClick);
         return button;
     }
 
-    private void setTargetActionsEnabled(boolean enabled) {
-        targetSpeakerButton.setEnabled(enabled);
-        targetSpeakerButton.setAlpha(enabled ? 1f : .4f);
-        targetCopyButton.setEnabled(enabled);
-        targetCopyButton.setAlpha(enabled ? 1f : .4f);
-        targetCopyButton.setVisibility(noforwards ? View.GONE : View.VISIBLE);
+    private void setTargetState(int state) {
+        targetLoadingView.setVisibility(state == STATE_LOADING ? View.VISIBLE : View.GONE);
+        targetTextView.setVisibility(state == STATE_LOADING ? View.GONE : View.VISIBLE);
+        targetSpeakerButton.setVisibility(state == STATE_FAILED ? View.GONE : View.VISIBLE);
+        targetSpeakerButton.setEnabled(state == STATE_READY);
+        targetCopyButton.setVisibility(state == STATE_FAILED || noforwards ? View.GONE : View.VISIBLE);
+        targetCopyButton.setEnabled(state == STATE_READY);
+        retryButton.setVisibility(state == STATE_FAILED ? View.VISIBLE : View.GONE);
+        if (state != STATE_LOADING && SharedConfig.animationsEnabled()) {
+            targetTextView.setAlpha(0f);
+            targetTextView.animate().alpha(1f).setDuration(150).start();
+        }
     }
 
     private void updateSourceLanguage() {
         String title = sourceLanguage == null ? null : languageTitle(sourceLanguage);
-        sourceLanguageView.setText(title != null ? title : getString(R.string.TranslateOriginal));
+        sourceLanguageView.setText(title != null ? title : getContext().getString(R.string.TranslateOriginal));
         sourceSpeakerButton.setEnabled(sourceLanguage != null);
         sourceSpeakerButton.setAlpha(sourceLanguage != null ? 1f : .4f);
     }
@@ -205,14 +269,14 @@ public class MessageTranslateSheet extends BottomSheet {
 
     private void onTranslated(String translation) {
         translatedText = translation;
-        targetTextView.setTextColor(getThemedColor(Theme.key_dialogTextBlack));
         targetTextView.setText(Emoji.replaceEmoji(translation, targetTextView.getPaint().getFontMetricsInt(), false));
-        setTargetActionsEnabled(true);
+        setTargetState(STATE_READY);
         updateSourceLanguage();
     }
 
     private void onTranslationFailed() {
         targetTextView.setText(getString(R.string.TranslationFailedAlert2));
+        setTargetState(STATE_FAILED);
     }
 
     // Free Google Translate web endpoint; also reports the detected source language.
@@ -433,7 +497,7 @@ public class MessageTranslateSheet extends BottomSheet {
     private void onSpeechFailed() {
         stopSpeech();
         if (!closed) {
-            BulletinFactory.of((FrameLayout) containerView, resourcesProvider).createErrorBulletin(getString(R.string.TranslateListenFailed)).show();
+            BulletinFactory.of((FrameLayout) containerView, resourcesProvider).createErrorBulletin(getContext().getString(R.string.TranslateListenFailed)).show();
         }
     }
 
@@ -457,14 +521,20 @@ public class MessageTranslateSheet extends BottomSheet {
     }
 
     private void updateSpeakerButtons() {
-        updateSpeakerButton(sourceSpeakerButton, playingSide == SIDE_SOURCE);
-        updateSpeakerButton(targetSpeakerButton, playingSide == SIDE_TARGET);
+        final boolean sourcePlaying = playingSide == SIDE_SOURCE;
+        sourceSpeakerButton.setImageResource(speakerIcon(sourcePlaying));
+        sourceSpeakerButton.setContentDescription(speakerLabel(sourcePlaying));
+        final boolean targetPlaying = playingSide == SIDE_TARGET;
+        targetSpeakerButton.set(speakerIcon(targetPlaying), speakerLabel(targetPlaying));
     }
 
-    private void updateSpeakerButton(ImageView button, boolean playing) {
-        button.setImageResource(playing ? R.drawable.msg_pollstop : R.drawable.msg_voice_speaker);
-        button.setColorFilter(new PorterDuffColorFilter(getThemedColor(playing ? Theme.key_featuredStickers_addButton : Theme.key_dialogIcon), PorterDuff.Mode.SRC_IN));
-        button.setContentDescription(getString(playing ? R.string.TranslateListenStop : R.string.TranslateListen));
+    private static int speakerIcon(boolean playing) {
+        return playing ? R.drawable.msg_pollstop : R.drawable.msg_voice_speaker;
+    }
+
+    // Fork strings are in strings_fork.xml, which LocaleController does not index.
+    private String speakerLabel(boolean playing) {
+        return getContext().getString(playing ? R.string.TranslateListenStop : R.string.TranslateListen);
     }
 
     private void copy(String text) {
@@ -486,5 +556,40 @@ public class MessageTranslateSheet extends BottomSheet {
             telegramRequestId = 0;
         }
         super.dismiss();
+    }
+
+    /** Three shimmering bars shown in place of the translation while it loads. */
+    private static class LoadingLinesView extends View {
+
+        static final int HEIGHT_DP = 64;
+
+        private final LoadingDrawable drawable;
+        private final Path path = new Path();
+
+        LoadingLinesView(Context context, int color) {
+            super(context);
+            drawable = new LoadingDrawable(Theme.multAlpha(color, .08f), Theme.multAlpha(color, .18f));
+            drawable.usePath(path);
+        }
+
+        @Override
+        protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+            path.rewind();
+            final float[] widths = {1f, .9f, .55f};
+            for (int i = 0; i < widths.length; ++i) {
+                final float top = dp(4 + 20 * i);
+                final float left = LocaleController.isRTL ? w * (1f - widths[i]) : 0;
+                path.addRoundRect(left, top, left + w * widths[i], top + dp(12), dp(6), dp(6), Path.Direction.CW);
+            }
+            drawable.setBounds(0, 0, w, h);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            drawable.draw(canvas);
+            if (SharedConfig.animationsEnabled()) {
+                invalidate();
+            }
+        }
     }
 }

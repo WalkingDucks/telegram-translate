@@ -22,21 +22,19 @@ dependencies {
 }
 
 android {
-    compileSdkVersion 36
+    compileSdk 36
     buildToolsVersion '36.0.0'
 
     defaultConfig.applicationId = APP_PACKAGE
 
 
-    lintOptions {
-        disable 'MissingTranslation'
-        disable 'ExtraTranslation'
-        disable 'BlockedPrivateApi'
+    lint {
+        disable += ['MissingTranslation', 'ExtraTranslation', 'BlockedPrivateApi']
     }
 
     compileOptions {
-        sourceCompatibility JavaVersion.VERSION_1_8
-        targetCompatibility JavaVersion.VERSION_1_8
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
 
         coreLibraryDesugaringEnabled true
     }
@@ -82,7 +80,7 @@ android {
         }
     }
 
-    packagingOptions {
+    packaging {
         jniLibs {
             useLegacyPackaging = true
         }
@@ -151,20 +149,17 @@ android {
         manifest.srcFile '../TMessagesProj/config/release/AndroidManifest.xml'
     }
 
-    // Same manifest as afatDebug, so the fork build keeps the "Telegram Beta" label.
+    // Same manifest as afatDebug, which sets the fork's app name.
     sourceSets.fork {
         manifest.srcFile '../TMessagesProj/config/debug/AndroidManifest_SDK23.xml'
     }
 
-    flavorDimensions "minApi"
+    flavorDimensions = ["minApi"]
 
     productFlavors {
         bundleAfat {
             ndk {
                 abiFilters "armeabi-v7a", "arm64-v8a", "x86", "x86_64"
-            }
-            ext {
-                abiVersionCode = 1
             }
             buildConfigField "boolean", "BUNDLE", "true"
         }
@@ -186,45 +181,15 @@ android {
             sourceSets.standalone {
                 manifest.srcFile '../TMessagesProj/config/release/AndroidManifest_standalone.xml'
             }
-            ext {
-                abiVersionCode = 9
-            }
             buildConfigField "boolean", "BUNDLE", "false"
         }
     }
 
     defaultConfig.versionCode = Integer.parseInt(APP_VERSION_CODE)
 
-    // Fork releases: versionCode = (upstream APP_VERSION_CODE * 100 + TT_FORK_PATCH) * 10 + abi.
-    // TT_FORK_PATCH (0-99, default 0) is the fork release number within one upstream version.
-    def forkPatchValue = forkProp('TT_FORK_PATCH') ?: '0'
-    if (!(forkPatchValue ==~ /[0-9]{1,2}/)) {
-        throw new GradleException("TT_FORK_PATCH must be a number from 0 to 99")
-    }
-    def forkPatch = Integer.parseInt(forkPatchValue)
-
-    applicationVariants.all { variant ->
-        variant.outputs.all { output ->
-            outputFileName = "app.apk"
-            def baseCode = defaultConfig.versionCode
-            if (variant.buildType.name == 'fork') {
-                baseCode = baseCode * 100 + forkPatch
-                output.versionNameOverride = APP_VERSION_NAME + "-f" + forkPatch
-            }
-            output.versionCodeOverride = baseCode * 10 + variant.productFlavors.get(0).abiVersionCode
-        }
-    }
-
-    variantFilter { variant ->
-        def names = variant.flavors*.name
-        if (variant.buildType.name != "release" && !names.contains("afat")) {
-            setIgnore(true)
-        }
-    }
-
     defaultConfig {
-        minSdkVersion 23
-        targetSdkVersion 36
+        minSdk 23
+        targetSdk 36
         versionName APP_VERSION_NAME
         ndkVersion "27.2.12479018"
 
@@ -236,7 +201,7 @@ android {
             cmake {
                 version '3.22.1'
                 arguments '-DANDROID_STL=c++_static', '-DANDROID_PLATFORM=android-23' // , '-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON'
-                targets 'tmessages.49'
+                targets 'tmessages.49', 'twidget'
             }
         }
     }
@@ -246,8 +211,30 @@ android {
     }
     namespace 'org.telegram.messenger.regular'
 
-    lintOptions {
-        checkReleaseBuilds false
+    lint {
+        checkReleaseBuilds = false
+    }
+}
+
+// Version code digit by flavor and the variant filter are in TelegramBuildAppPlugin.
+telegramApp {
+    apkName = "app.apk"
+}
+
+// Fork releases: versionCode = (upstream APP_VERSION_CODE * 100 + TT_FORK_PATCH) * 10 + 9 (afat).
+// TT_FORK_PATCH (0-99, default 0) is the fork release number within one upstream version.
+// Runs after TelegramBuildAppPlugin (applied above), so these values replace the ones it sets.
+def forkPatchValue = forkProp('TT_FORK_PATCH') ?: '0'
+if (!(forkPatchValue ==~ /[0-9]{1,2}/)) {
+    throw new GradleException("TT_FORK_PATCH must be a number from 0 to 99")
+}
+def forkPatch = Integer.parseInt(forkPatchValue)
+androidComponents {
+    onVariants(selector().withBuildType('fork')) { variant ->
+        variant.outputs.each { output ->
+            output.versionCode.set((Integer.parseInt(APP_VERSION_CODE) * 100 + forkPatch) * 10 + 9)
+            output.versionName.set(APP_VERSION_NAME + "-f" + forkPatch)
+        }
     }
 }
 
