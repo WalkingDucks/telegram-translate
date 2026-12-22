@@ -1,0 +1,94 @@
+# Publishes a release after every merge (push) to the default branch: tags it with the next
+# v<version>-f<N> and runs release.yml. Changes to docs, scripts or workflows alone do not
+# change the app and release nothing. The daily sync (sync-upstream.yml) moves the branch with
+# the workflow token, which starts no other workflow, so it never releases twice.
+name: Release on merge
+
+on:
+  push:
+    branches:
+      - feature/translate-dual-audio # the default branch; expressions are not allowed here
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'scripts/**'
+      - '.github/**'
+
+permissions:
+  contents: read
+
+# Merges during a build wait; only the newest waiting one runs, and it contains the others.
+concurrency:
+  group: release-on-merge
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - name: Check out the merged commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          fetch-tags: false
+          submodules: false
+
+      - name: Tag it with the next release number
+        id: tag
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^APP_VERSION_NAME=//p' gradle.properties | tr -d '\r ')
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Unexpected APP_VERSION_NAME in gradle.properties"
+            exit 1
+          fi
+          tags=$(git ls-remote --tags origin "refs/tags/v$version-f*")
+          # Annotated tags list their commit on a line that ends in ^{}.
+          if grep -q "^$(git rev-parse HEAD)" <<< "$tags"; then
+            echo "::notice::This commit already has a release tag"
+            exit 0
+          fi
+          last=$(sed -n 's/.*-f\([0-9][0-9]*\)$/\1/p' <<< "$tags" | sort -n | tail -n 1)
+          tag="v$version-f$(( ${last:-0} + 1 ))"
+          git config user.name "$GITHUB_REPOSITORY_OWNER"
+          git config user.email "$GITHUB_REPOSITORY_OWNER_ID+$GITHUB_REPOSITORY_OWNER@users.noreply.github.com"
+          git tag -a "$tag" -m "$tag"
+          git push --quiet origin "refs/tags/$tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  release:
+    needs: tag
+    if: needs.tag.outputs.tag != ''
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: ${{ needs.tag.outputs.tag }}
+      latest: true
+    secrets: inherit
+
+  # Without this, a failed build would leave a tag that has no release. "Re-run all jobs" retries.
+  remove-tag:
+    needs: [tag, release]
+    if: (failure() || cancelled()) && needs.tag.outputs.tag != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.tag.outputs.tag }}
+    steps:
+      - name: Remove the unreleased tag
+        run: |
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "::warning::A release for $TAG exists; check it"
+          else
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/tags/$TAG"
+          fi
